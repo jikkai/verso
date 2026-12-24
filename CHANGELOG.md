@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1](https://github.com/jikkai/verso/compare/v1.4.0...v1.4.1) (2026-12-24)
+
+### Bug Fixes
+
+* **release:** prevent Git from overwriting tracking refs during push ([f715947](https://github.com/jikkai/verso/commit/f715947e09839a0bab21b7a4458252a26ca144a2))
+* **release:** refresh the remote-tracking ref after a confirmed push ([8fdf01f](https://github.com/jikkai/verso/commit/8fdf01fc7fada6c43498ea015a8122ff5b0921c0))
+
 ## [1.4.0](https://github.com/jikkai/verso/compare/v1.3.2...v1.4.0) (2026-12-24)
 
 ### Bug Fixes
