@@ -162,4 +162,9 @@ Verso resolves the current branch's configured remote and merge ref, then pushes
 The command uses `git push --atomic`; unrelated local tags are not included. The remote must support
 atomic pushes, so it accepts both refs or neither.
 
+After a successful push, Verso updates the local remote-tracking branch (for example,
+`origin/main`) before running `after_push`. If the remote configuration or tracking ref changed
+during the release, Verso leaves it alone and warns you. Check the remote and run `git fetch`
+to refresh the status. The release has already been published.
+
 </details>

@@ -1316,6 +1316,10 @@ fn nested_release_uses_repo_relative_git_paths_and_honors_attributes(
     assert!(git_stdout(root, &["show", "v0.2.0:apps/sample/CHANGELOG.md"])?.contains("0.2.0"));
     assert!(git_stdout(root, &["show", "v0.2.0:package.json"])?.contains("0.1.0"));
     assert!(git_stdout(root, &["status", "--porcelain"])?.is_empty());
+    assert_eq!(
+        git_stdout(root, &["rev-parse", "@{upstream}"])?,
+        git_stdout(root, &["rev-parse", "HEAD"])?
+    );
     Ok(())
 }
 
@@ -1914,6 +1918,189 @@ fn choosing_resume_from_a_new_release_finishes_only_the_active_transaction(
 }
 
 #[test]
+fn release_updates_the_configured_tracking_ref_without_a_fetch(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let repo = TempDir::new()?;
+    let root = repo.path();
+    write_release_fixture(root)?;
+    git(root, &["init", "--bare", ".git/release-test-remote.git"])?;
+    git(root, &["remote", "rename", "origin", "publish"])?;
+    git(
+        root,
+        &[
+            "config",
+            "remote.publish.fetch",
+            "+refs/heads/*:refs/remotes/tracked/*",
+        ],
+    )?;
+    git(
+        root,
+        &["push", "-u", "publish", "HEAD:refs/heads/releases/stable"],
+    )?;
+
+    Command::cargo_bin("verso")?
+        .current_dir(root)
+        .args(["--version", "0.2.0", "--yes"])
+        .assert()
+        .success();
+
+    let head = git_stdout(root, &["rev-parse", "HEAD"])?;
+    assert_eq!(
+        git_stdout(root, &["rev-parse", "refs/remotes/tracked/releases/stable"])?,
+        head
+    );
+    assert_eq!(
+        git_stdout(
+            root,
+            &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]
+        )?
+        .trim(),
+        "0\t0"
+    );
+    assert_eq!(
+        git_stdout(
+            root,
+            &["ls-remote", "publish", "refs/heads/releases/stable"]
+        )?
+        .split_whitespace()
+        .next(),
+        Some(head.trim())
+    );
+    Ok(())
+}
+
+#[test]
+fn resume_tracks_the_verified_remote_tip_when_the_push_already_landed(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let repo = TempDir::new()?;
+    let root = repo.path();
+    write_release_fixture(root)?;
+    Command::cargo_bin("verso")?
+        .current_dir(root)
+        .args(["--version", "0.2.0", "--yes"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Local release commit and tag were created",
+        ));
+
+    // Simulate the server accepting both refs before the client could record success.
+    let remote = git_stdout(root, &["remote", "get-url", "origin"])?;
+    git(root, &["init", "--bare", remote.trim()])?;
+    let branch = git_stdout(root, &["symbolic-ref", "HEAD"])?;
+    let later = git_stdout(
+        root,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            "HEAD",
+            "-m",
+            "later remote work",
+        ],
+    )?;
+    let destination = format!("{}:{}", later.trim(), branch.trim());
+    git(
+        root,
+        &[
+            "push",
+            "--atomic",
+            remote.trim(),
+            &destination,
+            "refs/tags/v0.2.0",
+        ],
+    )?;
+    Command::cargo_bin("verso")?
+        .current_dir(root)
+        .arg("resume")
+        .assert()
+        .success();
+    assert_eq!(git_stdout(root, &["rev-parse", "@{upstream}"])?, later);
+    assert_eq!(
+        git_stdout(
+            root,
+            &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]
+        )?
+        .trim(),
+        "0\t1"
+    );
+    Ok(())
+}
+
+#[test]
+fn resume_does_not_update_tracking_for_a_reconfigured_remote(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let repo = TempDir::new()?;
+    let root = repo.path();
+    write_release_fixture(root)?;
+    let before = git_stdout(root, &["rev-parse", "@{upstream}"])?;
+    let original = git_stdout(root, &["remote", "get-url", "origin"])?;
+    git(root, &["init", "--bare", original.trim()])?;
+    Command::cargo_bin("verso")?
+        .current_dir(root)
+        .args(["--version", "0.2.0"])
+        .write_stdin("y\ny\ny\nn\n")
+        .assert()
+        .failure();
+    git(root, &["remote", "set-url", "origin", "elsewhere.git"])?;
+    Command::cargo_bin("verso")?
+        .current_dir(root)
+        .arg("resume")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "remote-tracking ref was not updated",
+        ));
+    assert_eq!(git_stdout(root, &["rev-parse", "@{upstream}"])?, before);
+    assert_eq!(
+        git_stdout(
+            root,
+            &["--git-dir", original.trim(), "rev-parse", "v0.2.0^{}"]
+        )?,
+        git_stdout(root, &["rev-parse", "HEAD"])?
+    );
+    Ok(())
+}
+
+#[test]
+fn recovery_preserves_an_independently_updated_tracking_ref(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let repo = TempDir::new()?;
+    let root = repo.path();
+    write_release_fixture(root)?;
+    git(root, &["init", "--bare", ".git/release-test-remote.git"])?;
+    Command::cargo_bin("verso")?
+        .current_dir(root)
+        .args(["--version", "0.2.0"])
+        .write_stdin("y\ny\ny\nn\n")
+        .assert()
+        .failure();
+
+    let tracking = git_stdout(root, &["rev-parse", "--symbolic-full-name", "@{upstream}"])?;
+    let newer = git_stdout(
+        root,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            "HEAD",
+            "-m",
+            "later work",
+        ],
+    )?;
+    git(root, &["update-ref", tracking.trim(), newer.trim()])?;
+    Command::cargo_bin("verso")?
+        .current_dir(root)
+        .arg("resume")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("moved during the release"));
+    assert_eq!(git_stdout(root, &["rev-parse", "@{upstream}"])?, newer);
+    assert!(!root.join(".git/verso/active.json").exists());
+    Ok(())
+}
+
+#[test]
 fn resume_uses_the_pinned_release_after_local_head_advances(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let repo = TempDir::new()?;
@@ -1928,6 +2115,10 @@ fn resume_uses_the_pinned_release_after_local_head_advances(
             "Local release commit and tag were created",
         ));
     let release_head = git_stdout(repo.path(), &["rev-parse", "HEAD"])?;
+    assert_eq!(
+        git_stdout(repo.path(), &["rev-parse", "@{upstream}"])?,
+        git_stdout(repo.path(), &["rev-parse", "HEAD^"])?
+    );
     git(
         repo.path(),
         &["commit", "--allow-empty", "-m", "chore: later local work"],
@@ -1952,6 +2143,14 @@ fn resume_uses_the_pinned_release_after_local_head_advances(
         Some(release_head.trim())
     );
     assert_eq!(git_stdout(repo.path(), &["rev-parse", "HEAD"])?, later_head);
+    assert_eq!(
+        git_stdout(repo.path(), &["rev-parse", "@{upstream}"])?,
+        release_head
+    );
+    assert_eq!(
+        git_stdout(repo.path(), &["rev-list", "--count", "@{upstream}..HEAD"])?.trim(),
+        "1"
+    );
     assert!(!repo.path().join(".git/verso/active.json").exists());
     Ok(())
 }

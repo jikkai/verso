@@ -349,10 +349,12 @@ fn execute_transaction(
     if !resuming {
         verify_branch(active).map_err(ExecutionFailure::preserve)?;
     }
-    if active.push_started
-        && active.stage == TransactionStage::Tagged
-        && remote_contains_release(active).map_err(ExecutionFailure::preserve)?
-    {
+    let recovered_tip = if active.push_started && active.stage == TransactionStage::Tagged {
+        published_branch_tip(active).map_err(ExecutionFailure::preserve)?
+    } else {
+        None
+    };
+    if recovered_tip.is_some() {
         transaction::set_stage(active, TransactionStage::Pushed)
             .map_err(ExecutionFailure::preserve)?;
     }
@@ -514,6 +516,16 @@ fn execute_transaction(
     }
 
     if active.stage == TransactionStage::Pushed {
+        // A local tracking failure must never retry or roll back an accepted push.
+        if let (Some(local_ref), Some(upstream), Some(tip)) = (
+            active.local_ref.as_deref(),
+            active.upstream.as_ref(),
+            recovered_tip.as_deref().or(active.release_head.as_deref()),
+        ) {
+            if let Err(error) = git::sync_tracking_ref(&root, local_ref, upstream, tip) {
+                eprintln!("warning: release published, but the remote-tracking ref was not updated: {error}\nhelp: check your remote configuration and run `git fetch`.");
+            }
+        }
         run_transaction_hook(active, "after_push", false)?;
         transaction::clear(&root).map_err(ExecutionFailure::preserve)?;
     }
@@ -1027,14 +1039,18 @@ fn verify_recoverable_index(active: &ReleaseTransaction) -> Result<(), String> {
     Ok(())
 }
 
-fn remote_contains_release(active: &ReleaseTransaction) -> Result<bool, String> {
+fn published_branch_tip(active: &ReleaseTransaction) -> Result<Option<String>, String> {
     let release_head = required_release_head(active)?;
     let tag_object = active
         .tag_object
         .as_deref()
         .ok_or_else(|| "release transaction is missing its tag object".to_string())?;
     let refs = remote_release_refs(active)?;
-    remote_release_is_published(active, &refs, &release_head, tag_object)
+    if remote_release_is_published(active, &refs, &release_head, tag_object)? {
+        Ok(refs.branch)
+    } else {
+        Ok(None)
+    }
 }
 
 fn remote_may_contain_release(active: &ReleaseTransaction) -> Result<bool, String> {

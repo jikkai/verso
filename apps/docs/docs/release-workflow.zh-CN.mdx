@@ -141,4 +141,8 @@ Verso 会解析当前分支配置的 remote 和 merge ref，只推送下面两�
 命令使用 `git push --atomic`，不会包含其他本地 tag。远端必须支持原子推送，因此会同时接受两个 ref 或
 全部拒绝。
 
+推送成功后，Verso 会在执行 `after_push` 前更新本地的远端跟踪分支（例如 `origin/main`）。
+如果发布期间远端配置或跟踪引用发生变化，Verso 会保留现有引用并提示你。此时发布已成功，
+核对远端后执行 `git fetch` 即可刷新状态。
+
 </details>

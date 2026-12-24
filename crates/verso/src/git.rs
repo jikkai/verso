@@ -18,6 +18,7 @@ pub struct ReleaseUpstream {
     pub branch: String,
     pub push_url: String,
     pub branch_target: String,
+    pub tracking_ref: Option<String>,
 }
 
 pub fn git(root: &Path, args: &[&str]) -> Result<GitOutput, String> {
@@ -141,19 +142,11 @@ pub fn release_upstream(root: &Path) -> Result<ReleaseUpstream, String> {
         .stdout
         .trim()
         .to_string();
-    let upstream = git(
-        root,
-        &[
-            "rev-parse",
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            "@{upstream}",
-        ],
-    )
-    .map_err(|_error| format!("branch {branch} has no upstream"))?
-    .stdout
-    .trim()
-    .to_string();
+    let upstream = git(root, &["rev-parse", "--symbolic-full-name", "@{upstream}"])
+        .map_err(|_error| format!("branch {branch} has no upstream"))?
+        .stdout
+        .trim()
+        .to_string();
     let divergence = git(
         root,
         &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
@@ -169,6 +162,7 @@ pub fn release_upstream(root: &Path) -> Result<ReleaseUpstream, String> {
         .and_then(|count| count.parse::<usize>().ok())
         .ok_or_else(|| "failed to read upstream divergence".to_string())?;
     if behind > 0 {
+        let upstream = upstream.strip_prefix("refs/remotes/").unwrap_or(&upstream);
         return Err(format!(
             "branch {branch} is behind {upstream} by {behind} commit(s); update it before releasing"
         ));
@@ -202,6 +196,7 @@ pub fn release_upstream(root: &Path) -> Result<ReleaseUpstream, String> {
         branch,
         push_url,
         branch_target,
+        tracking_ref: Some(upstream),
     })
 }
 
@@ -224,6 +219,80 @@ pub fn push_release(
             &upstream.push_url,
             &branch_ref,
             &tag_ref,
+        ],
+    )?;
+    Ok(())
+}
+
+// Pushing to the pinned URL bypasses Git's usual update of the named remote's
+// tracking ref. Only advance the original mapping, without touching local branches.
+pub(crate) fn sync_tracking_ref(
+    root: &Path,
+    local_ref: &str,
+    upstream: &ReleaseUpstream,
+    published: &str,
+) -> Result<(), String> {
+    let mapping = git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(upstream)%09%(upstream:remotename)%09%(upstream:remoteref)",
+            "--",
+            local_ref,
+        ],
+    )?;
+    // Older journals only identify the remote and its branch. Do not infer a
+    // custom destination from a fetch refspec that may have changed since then.
+    let tracking = upstream
+        .tracking_ref
+        .clone()
+        .unwrap_or_else(|| format!("refs/remotes/{}/{}", upstream.remote, upstream.branch));
+    let expected = format!(
+        "{tracking}\t{}\trefs/heads/{}",
+        upstream.remote, upstream.branch
+    );
+    if !tracking.starts_with("refs/remotes/")
+        || mapping.stdout.trim_end() != expected
+        || git(root, &["remote", "get-url", "--push", &upstream.remote])?
+            .stdout
+            .trim()
+            != upstream.push_url
+    {
+        return Err("the remote or its tracking configuration changed".to_owned());
+    }
+
+    let current = git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)%09%(symref)",
+            "--",
+            &tracking,
+        ],
+    )?;
+    let Some((oid, "")) = current
+        .stdout
+        .trim_end_matches(['\r', '\n'])
+        .split_once('\t')
+    else {
+        return Err(format!("{tracking} is missing or symbolic"));
+    };
+    if oid == published {
+        return Ok(());
+    }
+    if oid != upstream.branch_target {
+        return Err(format!("{tracking} moved during the release"));
+    }
+    git(
+        root,
+        &[
+            "update-ref",
+            "--no-deref",
+            "-m",
+            "verso: update by push",
+            &tracking,
+            published,
+            &upstream.branch_target,
         ],
     )?;
     Ok(())
