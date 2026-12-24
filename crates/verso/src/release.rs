@@ -14,7 +14,7 @@ use crate::{
 use inquire::{Confirm, Select, Text};
 use semver::Version;
 use std::{
-    collections::HashSet,
+    collections::BTreeMap,
     fmt, fs,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -405,10 +405,9 @@ fn execute_transaction(
             .iter()
             .map(|change| change.path.clone())
             .collect::<Vec<_>>();
-        verify_recoverable_index(active, &relative_path_strings(&root, &paths))
-            .map_err(ExecutionFailure::preserve)?;
+        verify_recoverable_index(active).map_err(ExecutionFailure::preserve)?;
         git_add_release_files(&root, &paths).map_err(ExecutionFailure::rollback)?;
-        verify_staged_plan(active).map_err(ExecutionFailure::rollback)?;
+        let staged = verify_staged_plan(active).map_err(ExecutionFailure::rollback)?;
         transaction::start_commit(active).map_err(ExecutionFailure::preserve)?;
         git::git(
             &root,
@@ -416,7 +415,9 @@ fn execute_transaction(
         )
         .map_err(ExecutionFailure::rollback)?;
         let release_head = git::current_head(&root).map_err(ExecutionFailure::preserve)?;
-        if !is_expected_release_commit(active, &release_head).map_err(ExecutionFailure::preserve)? {
+        if !is_expected_release_commit(active, &release_head, Some(&staged))
+            .map_err(ExecutionFailure::preserve)?
+        {
             return Err(ExecutionFailure::preserve(
                 "the created commit does not match the exact release plan; preserving the transaction for inspection"
                     .to_string(),
@@ -586,7 +587,7 @@ fn reconcile_transaction(active: &mut ReleaseTransaction) -> Result<(), String> 
         }
         let current_head = git::current_head(&root)?;
         if current_head != active.before_head {
-            if is_expected_release_commit(active, &current_head)? {
+            if is_expected_release_commit(active, &current_head, None)? {
                 transaction::set_release_head(active, current_head)?;
             } else {
                 return Err(format!(
@@ -706,52 +707,111 @@ fn repository_paths(plan: &ReleasePlan) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn verify_staged_plan(active: &ReleaseTransaction) -> Result<(), String> {
-    let root = &active.plan.root;
-    let output = git::git(
-        root,
-        &[
-            "diff",
-            "--no-relative",
-            "--no-renames",
-            "--cached",
-            "--name-only",
-            "-z",
-        ],
-    )?;
-    let mut actual = output
-        .stdout
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let mut expected = repository_paths(&active.plan)?;
-    actual.sort();
-    expected.sort();
-    if actual != expected {
-        return Err(format!(
-            "Git index does not match the release plan; staged paths: {}; planned paths: {}",
-            actual.join(", "),
-            expected.join(", ")
-        ));
+#[derive(Debug, PartialEq, Eq)]
+struct GitChange {
+    original_mode: String,
+    mode: String,
+    object: String,
+}
+
+type GitChanges = BTreeMap<String, GitChange>;
+
+// Read the old modes and new objects for every path in one repository-wide snapshot.
+// Do not scope this to the release directory: a hook could stage another package.
+fn git_changes(active: &ReleaseTransaction, commit: Option<&str>) -> Result<GitChanges, String> {
+    let mut args = vec![
+        "diff",
+        "--raw",
+        "-z",
+        "--no-relative",
+        "--no-renames",
+        "--no-abbrev",
+        "--no-color",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+    ];
+    if commit.is_none() {
+        args.push("--cached");
     }
-    for change in &active.plan.file_changes {
-        let relative = git_path_string(&relative_path(root, &change.path));
-        let expected = expected_plan_entry(active, change)?;
-        let staged = index_entry(root, &relative)?
-            .ok_or_else(|| format!("planned path {relative} is missing from the Git index"))?;
-        if staged != expected {
+    args.push(&active.before_head);
+    args.extend(commit);
+    args.push("--");
+    let output = git::git(&active.plan.root, &args)?;
+    let mut fields = output.stdout.split_terminator('\0');
+    let mut changes = GitChanges::new();
+    while let Some(header) = fields.next() {
+        let Some(path) = fields.next() else {
+            return Err("Git diff is missing a path".to_owned());
+        };
+        let tokens = header.split_whitespace().collect::<Vec<_>>();
+        let [original, mode, _, object, status] = tokens.as_slice() else {
+            return Err(format!("unexpected Git diff entry for {path}"));
+        };
+        let Some(original) = original.strip_prefix(':') else {
+            return Err(format!("invalid Git mode for {path}"));
+        };
+        if *status == "U" || changes.contains_key(path) {
             return Err(format!(
-                "staged mode or content for {relative} does not match the release plan"
+                "refusing to overwrite an unmerged Git path: {path}"
             ));
         }
+        changes.insert(
+            path.to_string(),
+            GitChange {
+                original_mode: original.to_owned(),
+                mode: (*mode).to_owned(),
+                object: (*object).to_owned(),
+            },
+        );
     }
-    Ok(())
+    Ok(changes)
+}
+
+fn matches_plan_entry(
+    plan: &ReleasePlan,
+    change: &plan::PlannedFileChange,
+    entry: &GitChange,
+) -> Result<bool, String> {
+    let expected_mode = match entry.original_mode.as_str() {
+        "000000" => "100644",
+        mode => mode,
+    };
+    let relative = git_path_string(&relative_path(&plan.root, &change.path));
+    Ok(entry.mode == expected_mode
+        && entry.object == git::hash_object(&plan.root, &relative, change.after.as_bytes())?)
+}
+
+fn matches_plan(plan: &ReleasePlan, changes: &GitChanges) -> Result<bool, String> {
+    if changes.len() != plan.file_changes.len() {
+        return Ok(false);
+    }
+    for (path, change) in repository_paths(plan)?.iter().zip(&plan.file_changes) {
+        let Some(entry) = changes.get(path) else {
+            return Ok(false);
+        };
+        if !matches_plan_entry(plan, change, entry)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn verify_staged_plan(active: &ReleaseTransaction) -> Result<GitChanges, String> {
+    let staged = git_changes(active, None)?;
+    if !matches_plan(&active.plan, &staged)? {
+        return Err(format!(
+            "Git index does not match the release plan; staged paths: {}; planned paths: {}",
+            staged.keys().cloned().collect::<Vec<_>>().join(", "),
+            repository_paths(&active.plan)?.join(", ")
+        ));
+    }
+    Ok(staged)
 }
 
 fn is_expected_release_commit(
     active: &ReleaseTransaction,
     current_head: &str,
+    staged: Option<&GitChanges>,
 ) -> Result<bool, String> {
     if active.plan.mode != PlanMode::Release {
         return Ok(false);
@@ -769,88 +829,11 @@ fn is_expected_release_commit(
     if parents.trim() != active.before_head || message != expected_message {
         return Ok(false);
     }
-    let output = git::git(
-        &active.plan.root,
-        &[
-            "diff",
-            "--no-relative",
-            "--no-renames",
-            "--name-only",
-            "-z",
-            &active.before_head,
-            current_head,
-            "--",
-        ],
-    )?;
-    let mut actual = output
-        .stdout
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let mut expected = repository_paths(&active.plan)?;
-    actual.sort();
-    expected.sort();
-    if actual != expected {
-        return Ok(false);
-    }
-    for change in &active.plan.file_changes {
-        let relative = git_path_string(&relative_path(&active.plan.root, &change.path));
-        if tree_entry(&active.plan.root, current_head, &relative)?
-            != Some(expected_plan_entry(active, change)?)
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn expected_plan_entry(
-    active: &ReleaseTransaction,
-    change: &crate::plan::PlannedFileChange,
-) -> Result<(String, String), String> {
-    let relative = git_path_string(&relative_path(&active.plan.root, &change.path));
-    let mode = tree_entry(&active.plan.root, &active.before_head, &relative)?
-        .map(|(mode, _)| mode)
-        .unwrap_or_else(|| "100644".to_string());
-    let object = git::hash_object(&active.plan.root, &relative, change.after.as_bytes())?;
-    Ok((mode, object))
-}
-
-fn index_entry(root: &Path, relative: &str) -> Result<Option<(String, String)>, String> {
-    let output = git::git(
-        root,
-        &["--literal-pathspecs", "ls-files", "--stage", "--", relative],
-    )?;
-    parse_git_entry(&output.stdout, false)
-}
-
-fn tree_entry(
-    root: &Path,
-    revision: &str,
-    relative: &str,
-) -> Result<Option<(String, String)>, String> {
-    let output = git::git(
-        root,
-        &["--literal-pathspecs", "ls-tree", revision, "--", relative],
-    )?;
-    parse_git_entry(&output.stdout, true)
-}
-
-fn parse_git_entry(output: &str, has_type: bool) -> Result<Option<(String, String)>, String> {
-    if output.lines().count() > 1 {
-        return Err("refusing to overwrite an unmerged Git path".to_owned());
-    }
-    let Some(metadata) = output.split_once('\t').map(|(metadata, _)| metadata) else {
-        return Ok(None);
-    };
-    let fields = metadata.split_whitespace().collect::<Vec<_>>();
-    let object_index = usize::from(has_type) + 1;
-    let mode = fields.first().copied();
-    let object = fields.get(object_index).copied();
-    match (mode, object) {
-        (Some(mode), Some(object)) => Ok(Some((mode.to_string(), object.to_string()))),
-        _ => Err(format!("failed to parse Git tree entry: {output:?}")),
+    let committed = git_changes(active, Some(current_head))?;
+    // The cached snapshot was checked against the plan before native commit hooks ran.
+    match staged {
+        Some(expected) => Ok(&committed == expected),
+        None => matches_plan(&active.plan, &committed),
     }
 }
 
@@ -939,7 +922,7 @@ fn abort_transaction(active: &mut ReleaseTransaction) -> Result<(), String> {
     if active.release_head.is_none()
         && active.plan.mode == PlanMode::Release
         && current_head != active.before_head
-        && is_expected_release_commit(active, &current_head)?
+        && is_expected_release_commit(active, &current_head, None)?
     {
         active.release_head = Some(current_head.clone());
     }
@@ -998,7 +981,7 @@ fn abort_transaction(active: &mut ReleaseTransaction) -> Result<(), String> {
             .map(|change| change.path.clone())
             .collect::<Vec<_>>(),
     );
-    verify_recoverable_index(active, &paths)?;
+    verify_recoverable_index(active)?;
 
     verify_branch(active)?;
     transaction::start_abort(active)?;
@@ -1013,39 +996,29 @@ fn abort_transaction(active: &mut ReleaseTransaction) -> Result<(), String> {
     transaction::clear(&root)
 }
 
-fn verify_recoverable_index(active: &ReleaseTransaction, paths: &[String]) -> Result<(), String> {
-    if paths.is_empty() {
+fn verify_recoverable_index(active: &ReleaseTransaction) -> Result<(), String> {
+    let staged = git_changes(active, None)?;
+    if staged.is_empty() {
         return Ok(());
     }
-    let root = &active.plan.root;
-    let mut args = vec![
-        "--literal-pathspecs",
-        "diff",
-        "--cached",
-        "--relative",
-        "--name-only",
-        "--no-renames",
-        "-z",
-        &active.before_head,
-        "--",
-    ];
-    args.extend(paths.iter().map(String::as_str));
-    let diff = git::git(root, &args)?;
-    if diff.stdout.is_empty() {
-        return Ok(());
-    }
-
     // A partially completed add or reset can leave either snapshot staged per path.
-    let changed = diff.stdout.split_terminator('\0').collect::<HashSet<_>>();
-    for (path, change) in paths.iter().zip(&active.plan.file_changes) {
-        if !changed.contains(path.as_str()) {
+    let committed = active
+        .release_head
+        .as_deref()
+        .map(|head| git_changes(active, Some(head)))
+        .transpose()?;
+    for (path, change) in repository_paths(&active.plan)?
+        .iter()
+        .zip(&active.plan.file_changes)
+    {
+        let Some(entry) = staged.get(path) else {
             continue;
-        }
-        let expected = match &active.release_head {
-            Some(head) => tree_entry(root, head, path)?,
-            None => Some(expected_plan_entry(active, change)?),
         };
-        if expected.is_none() || index_entry(root, path)? != expected {
+        let matches = match &committed {
+            Some(changes) => changes.get(path) == Some(entry),
+            None => matches_plan_entry(&active.plan, change, entry)?,
+        };
+        if !matches {
             return Err(format!(
                 "refusing to overwrite later staged changes in {path}"
             ));
