@@ -5,7 +5,7 @@ use crate::{
     diagnostic::stdout_supports_color,
     doctor,
     dry_run::{render_dry_run, render_dry_run_json, render_dry_run_styled},
-    git,
+    git::{self, git_path_string},
     plan::{self, PlanMode, ReleasePlan},
     transaction::{self, FilesState, ReleaseTransaction, TransactionStage},
     versioning::{bump_prerelease, bump_stable, parse_custom_version, BaseBump, PrereleaseChannel},
@@ -688,24 +688,42 @@ fn verify_expected_head(active: &ReleaseTransaction) -> Result<(), String> {
     }
 }
 
+fn repository_paths(plan: &ReleasePlan) -> Result<Vec<String>, String> {
+    // diff lists the entire repository, including staged changes outside the release root.
+    let prefix = git::git(&plan.root, &["rev-parse", "--show-prefix"])?.stdout;
+    let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
+    Ok(plan
+        .file_changes
+        .iter()
+        .map(|change| {
+            format!(
+                "{prefix}{}",
+                git_path_string(&relative_path(&plan.root, &change.path))
+            )
+        })
+        .collect())
+}
+
 fn verify_staged_plan(active: &ReleaseTransaction) -> Result<(), String> {
     let root = &active.plan.root;
-    let output = git::git(root, &["diff", "--cached", "--name-only", "-z"])?;
+    let output = git::git(
+        root,
+        &[
+            "diff",
+            "--no-relative",
+            "--no-renames",
+            "--cached",
+            "--name-only",
+            "-z",
+        ],
+    )?;
     let mut actual = output
         .stdout
         .split('\0')
         .filter(|path| !path.is_empty())
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    let mut expected = relative_path_strings(
-        root,
-        &active
-            .plan
-            .file_changes
-            .iter()
-            .map(|change| change.path.clone())
-            .collect::<Vec<_>>(),
-    );
+    let mut expected = repository_paths(&active.plan)?;
     actual.sort();
     expected.sort();
     if actual != expected {
@@ -716,7 +734,7 @@ fn verify_staged_plan(active: &ReleaseTransaction) -> Result<(), String> {
         ));
     }
     for change in &active.plan.file_changes {
-        let relative = relative_path(root, &change.path).display().to_string();
+        let relative = git_path_string(&relative_path(root, &change.path));
         let expected = expected_plan_entry(active, change)?;
         let staged = index_entry(root, &relative)?
             .ok_or_else(|| format!("planned path {relative} is missing from the Git index"))?;
@@ -753,6 +771,8 @@ fn is_expected_release_commit(
         &active.plan.root,
         &[
             "diff",
+            "--no-relative",
+            "--no-renames",
             "--name-only",
             "-z",
             &active.before_head,
@@ -766,24 +786,14 @@ fn is_expected_release_commit(
         .filter(|path| !path.is_empty())
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    let mut expected = relative_path_strings(
-        &active.plan.root,
-        &active
-            .plan
-            .file_changes
-            .iter()
-            .map(|change| change.path.clone())
-            .collect::<Vec<_>>(),
-    );
+    let mut expected = repository_paths(&active.plan)?;
     actual.sort();
     expected.sort();
     if actual != expected {
         return Ok(false);
     }
     for change in &active.plan.file_changes {
-        let relative = relative_path(&active.plan.root, &change.path)
-            .display()
-            .to_string();
+        let relative = git_path_string(&relative_path(&active.plan.root, &change.path));
         if tree_entry(&active.plan.root, current_head, &relative)?
             != Some(expected_plan_entry(active, change)?)
         {
@@ -797,9 +807,7 @@ fn expected_plan_entry(
     active: &ReleaseTransaction,
     change: &crate::plan::PlannedFileChange,
 ) -> Result<(String, String), String> {
-    let relative = relative_path(&active.plan.root, &change.path)
-        .display()
-        .to_string();
+    let relative = git_path_string(&relative_path(&active.plan.root, &change.path));
     let mode = tree_entry(&active.plan.root, &active.before_head, &relative)?
         .map(|(mode, _)| mode)
         .unwrap_or_else(|| "100644".to_string());
@@ -1733,7 +1741,7 @@ fn git_add_release_files(root: &Path, files: &[PathBuf]) -> Result<(), String> {
     args.extend(
         files
             .iter()
-            .map(|file| relative_path(root, file).display().to_string()),
+            .map(|file| git_path_string(&relative_path(root, file))),
     );
     let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
 
@@ -1744,7 +1752,7 @@ fn git_add_release_files(root: &Path, files: &[PathBuf]) -> Result<(), String> {
 fn relative_path_strings(root: &Path, paths: &[PathBuf]) -> Vec<String> {
     paths
         .iter()
-        .map(|path| relative_path(root, path).display().to_string())
+        .map(|path| git_path_string(&relative_path(root, path)))
         .collect()
 }
 

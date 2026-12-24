@@ -2,7 +2,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::{
     io::Write,
-    path::Path,
+    path::{Component, Path},
     process::{Command, Stdio},
 };
 
@@ -57,13 +57,42 @@ fn format_git_failure(args: &[&str], status: &str, stdout: &str, stderr: &str) -
     )
 }
 
+pub(crate) fn git_path_string(path: &Path) -> String {
+    let mut output = String::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                output.push_str(&prefix.as_os_str().to_string_lossy());
+            }
+            Component::RootDir => {
+                if output.is_empty() || !output.ends_with('/') {
+                    output.push('/');
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir => push_path_segment(&mut output, ".."),
+            Component::Normal(label) => {
+                push_path_segment(&mut output, &label.to_string_lossy());
+            }
+        }
+    }
+    output
+}
+
+fn push_path_segment(path: &mut String, segment: &str) {
+    if !path.is_empty() && !path.ends_with('/') {
+        path.push('/');
+    }
+    path.push_str(segment);
+}
+
 pub fn is_worktree_clean(root: &Path) -> Result<bool, String> {
     let output = git(root, &["status", "--porcelain"])?;
     Ok(output.stdout.trim().is_empty())
 }
 
 pub fn is_index_clean(root: &Path) -> Result<bool, String> {
-    let output = git(root, &["diff", "--cached", "--name-only"])?;
+    let output = git(root, &["diff", "--no-relative", "--cached", "--name-only"])?;
     Ok(output.stdout.trim().is_empty())
 }
 

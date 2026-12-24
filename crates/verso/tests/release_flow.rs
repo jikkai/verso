@@ -1283,6 +1283,43 @@ fn recovery_requires_the_original_branch_even_at_the_same_commit(
 }
 
 #[test]
+fn nested_release_uses_repo_relative_git_paths_and_honors_attributes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let repo = TempDir::new()?;
+    let root = repo.path();
+    write_release_fixture(root)?;
+    let app = root.join("apps/sample");
+    write_file(&app.join("verso.toml"), "[changelog]\nenabled = true\n")?;
+    write_file(&app.join(".gitattributes"), "package.json text eol=crlf\n")?;
+    write_file(
+        &app.join("package.json"),
+        "{\r\n  \"version\": \"0.1.0\"\r\n}\r\n",
+    )?;
+    git(root, &["add", "apps"])?;
+    git(root, &["commit", "-m", "feat: nested package"])?;
+    git(root, &["init", "--bare", ".git/release-test-remote.git"])?;
+    git(root, &["push", "origin", "HEAD"])?;
+    Command::cargo_bin("verso")?
+        .current_dir(root)
+        .args([
+            "--config",
+            "apps/sample/verso.toml",
+            "--version",
+            "0.2.0",
+            "--yes",
+        ])
+        .assert()
+        .success();
+    let release = git_stdout(root, &["show", "v0.2.0:apps/sample/package.json"])?;
+    assert!(release.contains("0.2.0"));
+    assert!(!release.contains('\r'));
+    assert!(git_stdout(root, &["show", "v0.2.0:apps/sample/CHANGELOG.md"])?.contains("0.2.0"));
+    assert!(git_stdout(root, &["show", "v0.2.0:package.json"])?.contains("0.1.0"));
+    assert!(git_stdout(root, &["status", "--porcelain"])?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn files_applied_status_and_abort_restore_transaction() -> Result<(), Box<dyn std::error::Error>> {
     let repo = TempDir::new()?;
     write_release_fixture(repo.path())?;
