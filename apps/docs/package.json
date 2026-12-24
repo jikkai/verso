@@ -10,16 +10,16 @@
   },
   "dependencies": {
     "@amamo/doctrine": "0.5.0",
-    "@base-ui/react": "1.9.0",
-    "lucide-react": "1.77.0",
+    "@base-ui/react": "1.10.0",
+    "lucide-react": "1.96.0",
     "pagefind": "1.6.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
-    "@types/react": "19.3.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

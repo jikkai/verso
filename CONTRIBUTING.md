@@ -4,7 +4,7 @@ Thanks for taking the time to improve Verso.
 
 ## Local Setup
 
-Requires Node.js 22.18.0+ and Rust stable. The crate declares Rust 1.85 as its minimum supported
+Requires Node.js 22.18.0+ and Rust stable. The crate declares Rust 1.89 as its minimum supported
 version; `rust-toolchain.toml` selects the current stable toolchain with clippy and rustfmt.
 
 ```sh
