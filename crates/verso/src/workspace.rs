@@ -26,11 +26,22 @@ pub fn discover_packages(root: &Path, config: &Config) -> Result<Vec<PackageFile
     let workspace_pattern_values = effective_workspace_patterns(root, config)?;
     let workspace_patterns = WorkspacePatterns::new(&workspace_pattern_values)?;
     let workspace_ignores = WorkspaceIgnores::new(&config.workspaces.ignore)?;
-    let workspace_search_roots = workspace_search_roots(root, &workspace_pattern_values);
-    let all_workspace_search_roots_ignored = !workspace_search_roots.is_empty()
-        && workspace_search_roots
-            .iter()
-            .all(|search_root| workspace_ignores.is_match(root, search_root));
+    let mut workspace_search_roots = workspace_search_roots(root, &workspace_pattern_values);
+    let configured_roots = !workspace_search_roots.is_empty();
+    // A static prefix can start below an ignored directory, before the walker sees it.
+    workspace_search_roots.retain(|dir| {
+        !dir.ancestors()
+            .take_while(|ancestor| *ancestor != root)
+            .any(|ancestor| workspace_ignores.is_match(root, ancestor))
+    });
+    let max_depth = workspace_pattern_values
+        .iter()
+        .filter(|pattern| !pattern.starts_with('!'))
+        .try_fold(0, |depth: usize, pattern| {
+            (!pattern.contains("**") && !pattern.contains(['{', '[']))
+                .then(|| depth.max(Path::new(pattern).components().count()))
+        });
+    let all_workspace_search_roots_ignored = configured_roots && workspace_search_roots.is_empty();
 
     if config.workspaces.include_root {
         if let Some(root_package) = &root_package {
@@ -55,17 +66,24 @@ pub fn discover_packages(root: &Path, config: &Config) -> Result<Vec<PackageFile
     }
 
     for search_root in workspace_search_roots {
-        if workspace_ignores.is_match(root, &search_root) {
-            continue;
-        }
-        for dir in collect_dirs(root, &search_root, &config.workspaces)? {
+        let depth = search_root
+            .strip_prefix(root)
+            .map_or(0, |path| path.components().count());
+        for dir in collect_dirs(
+            root,
+            &search_root,
+            &config.workspaces,
+            workspace_ignores.clone(),
+            max_depth.map(|limit| limit.saturating_sub(depth)),
+        )? {
             if !workspace_patterns.is_match(root, &dir) {
                 continue;
             }
             if let Some(package_json) = resolve_package_manifest(&dir) {
-                if Some(&package_json) != root_package.as_ref() {
-                    matched_workspace_package = true;
+                if Some(&package_json) == root_package.as_ref() {
+                    continue;
                 }
+                matched_workspace_package = true;
                 package_paths.push(package_json);
             }
         }
@@ -348,6 +366,7 @@ fn workspace_search_roots(root: &Path, patterns: &[String]) -> Vec<PathBuf> {
     roots.into_iter().collect()
 }
 
+#[derive(Clone)]
 struct WorkspaceIgnores {
     names: BTreeSet<String>,
     patterns: GlobSet,
@@ -425,6 +444,8 @@ fn collect_dirs(
     root: &Path,
     search_root: &Path,
     workspaces: &WorkspaceConfig,
+    ignores: WorkspaceIgnores,
+    max_depth: Option<usize>,
 ) -> Result<Vec<PathBuf>, String> {
     if !search_root.exists() {
         return Ok(Vec::new());
@@ -433,10 +454,10 @@ fn collect_dirs(
         return Ok(Vec::new());
     }
 
-    let ignores = WorkspaceIgnores::new(&workspaces.ignore)?;
     let root = root.to_path_buf();
     let mut builder = WalkBuilder::new(search_root);
     builder
+        .max_depth(max_depth)
         .hidden(false)
         .parents(workspaces.use_gitignore)
         .git_ignore(workspaces.use_gitignore)
@@ -841,7 +862,12 @@ mod tests {
         let temp = TempDir::new().map_err(|error| error.to_string())?;
         write_package(&temp.path().join("packages/a"), "a", "1.2.3")?;
         write_package(&temp.path().join("packages/fixtures"), "fixtures", "9.9.9")?;
-        let mut config = test_config(vec!["packages/**"], false);
+        write_package(
+            &temp.path().join("packages/fixtures/samples/b"),
+            "b",
+            "9.9.9",
+        )?;
+        let mut config = test_config(vec!["packages/**", "packages/fixtures/samples/*"], false);
         config.workspaces.ignore = vec!["fixtures".to_owned()];
 
         let packages = discover_packages(temp.path(), &config)?;
@@ -869,7 +895,7 @@ mod tests {
         let temp = TempDir::new().map_err(|error| error.to_string())?;
         write_package(temp.path(), "root", "1.2.3")?;
         write_package(&temp.path().join("packages/a"), "a", "1.2.3")?;
-        let config = test_config(vec!["packages/*"], false);
+        let config = test_config(vec!["**"], false);
 
         let packages = discover_packages(temp.path(), &config)?;
 
