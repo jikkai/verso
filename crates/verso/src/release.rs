@@ -57,7 +57,7 @@ fn run_mode(cli: Cli, mode: PlanMode, bump_level: Option<BumpLevel>) -> Result<(
     }
     let planned_head = _lock
         .as_ref()
-        .map(|_| git::current_head(&root))
+        .map(|_| -> Result<_, String> { Ok((git::current_head(&root)?, git::head_ref(&root)?)) })
         .transpose()?;
     let allow_missing_default_config = !cli.config_was_explicit();
     let inspection = doctor::inspect_project(&config_path, allow_missing_default_config)?;
@@ -116,7 +116,7 @@ fn run_mode(cli: Cli, mode: PlanMode, bump_level: Option<BumpLevel>) -> Result<(
         ));
     }
 
-    let before_head =
+    let (before_head, local_ref) =
         planned_head.ok_or_else(|| "release execution is missing its lock".to_string())?;
     let upstream = if mode == PlanMode::Release {
         Some(git::release_upstream(&root)?)
@@ -124,7 +124,7 @@ fn run_mode(cli: Cli, mode: PlanMode, bump_level: Option<BumpLevel>) -> Result<(
         None
     };
     verify_clean_for_plan(&release_plan, &inspection.config)?;
-    if git::current_head(&root)? != before_head {
+    if git::current_head(&root)? != before_head || git::head_ref(&root)? != local_ref {
         return Err("HEAD changed while preparing the release plan; retry the command".to_string());
     }
     if let Some(tag_name) = &release_plan.tag_name {
@@ -137,7 +137,7 @@ fn run_mode(cli: Cli, mode: PlanMode, bump_level: Option<BumpLevel>) -> Result<(
         &format!("Modify release files for {}?", release_plan.target_version),
         cli.yes,
     )?;
-    let mut active = transaction::begin(&root, release_plan, before_head, upstream)?;
+    let mut active = transaction::begin(&root, release_plan, before_head, local_ref, upstream)?;
     match execute_transaction(&mut active, cli.yes, false) {
         Ok(()) => Ok(()),
         Err(failure) if failure.rollback => {
@@ -281,6 +281,7 @@ fn resume_transaction(active: &mut ReleaseTransaction, args: &ResumeArgs) -> Res
         println!("Completed the interrupted Verso rollback.");
         return Ok(());
     }
+    active.local_ref = Some(verify_branch(active)?);
     resolve_interrupted_hook(active, args)?;
     execute_transaction(active, true, true).map_err(|failure| failure.message)
 }
@@ -345,6 +346,9 @@ fn execute_transaction(
     resuming: bool,
 ) -> Result<(), ExecutionFailure> {
     let root = active.plan.root.clone();
+    if !resuming {
+        verify_branch(active).map_err(ExecutionFailure::preserve)?;
+    }
     if active.push_started
         && active.stage == TransactionStage::Tagged
         && remote_contains_release(active).map_err(ExecutionFailure::preserve)?
@@ -429,6 +433,7 @@ fn execute_transaction(
                 .map_err(ExecutionFailure::preserve)?;
         }
         run_transaction_hook(active, "before_tag", !resuming)?;
+        verify_expected_head(active).map_err(ExecutionFailure::preserve)?;
         let release_head = required_release_head(active).map_err(ExecutionFailure::preserve)?;
         let tag_object = match active.tag_object.clone() {
             Some(tag_object) => tag_object,
@@ -472,6 +477,7 @@ fn execute_transaction(
                 .map_err(ExecutionFailure::preserve)?;
         }
         run_transaction_hook(active, "before_push", !resuming)?;
+        verify_branch(active).map_err(ExecutionFailure::preserve)?;
         let tag_name = active.plan.tag_name.clone().ok_or_else(|| {
             ExecutionFailure::preserve("release plan has no tag name".to_string())
         })?;
@@ -632,7 +638,42 @@ fn reconcile_transaction(active: &mut ReleaseTransaction) -> Result<(), String> 
     Ok(())
 }
 
+fn verify_branch(active: &ReleaseTransaction) -> Result<String, String> {
+    let root = &active.plan.root;
+    let current = git::head_ref(root)?;
+    let expected = if let Some(reference) = &active.local_ref {
+        reference.clone()
+    } else if let Some(upstream) = &active.upstream {
+        // Older journals identify the upstream but may not name the local branch.
+        let refs = git::git(
+            root,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%09%(upstream:remotename)%09%(upstream:remoteref)",
+                "refs/heads/",
+            ],
+        )?;
+        let suffix = format!("\t{}\trefs/heads/{}", upstream.remote, upstream.branch);
+        let mut matches = refs
+            .stdout
+            .lines()
+            .filter_map(|line| line.strip_suffix(&suffix));
+        match (matches.next(), matches.next()) {
+            (Some(reference), None) => reference.to_owned(),
+            _ => return Err("cannot uniquely identify the original branch of this older transaction; check branch tracking before recovery".to_string()),
+        }
+    } else {
+        // Bumps created before the branch was recorded never move Git refs.
+        return Ok(current);
+    };
+    if current != expected {
+        return Err(format!("branch changed from {expected} to {current}; switch back to {expected} before recovery"));
+    }
+    Ok(current)
+}
+
 fn verify_expected_head(active: &ReleaseTransaction) -> Result<(), String> {
+    verify_branch(active)?;
     let current_head = git::current_head(&active.plan.root)?;
     let expected = active
         .release_head
@@ -863,6 +904,7 @@ fn abort_transaction(active: &mut ReleaseTransaction) -> Result<(), String> {
         return Err(message.to_string());
     }
     let root = active.plan.root.clone();
+    let branch = verify_branch(active)?;
     let current_head = git::current_head(&root)?;
     if !active.push_started
         && current_head == active.before_head
@@ -941,12 +983,13 @@ fn abort_transaction(active: &mut ReleaseTransaction) -> Result<(), String> {
         verify_abort_index(active, &required_release_head(active)?, &paths)?;
     }
 
+    verify_branch(active)?;
     transaction::start_abort(active)?;
     if let Some((tag_name, expected_object)) = tag_to_delete {
         git::delete_tag_ref(&root, &tag_name, &expected_object)?;
     }
     if current_head != active.before_head {
-        git::compare_and_swap_head(&root, &active.before_head, &current_head)?;
+        git::compare_and_swap_ref(&root, &branch, &active.before_head, &current_head)?;
     }
     git::unstage_paths(&root, &paths)?;
     transaction::restore_files(active)?;

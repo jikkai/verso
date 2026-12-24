@@ -42,6 +42,7 @@ pub struct ReleaseTransaction {
     pub stage: TransactionStage,
     pub plan: ReleasePlan,
     pub before_head: String,
+    pub local_ref: Option<String>,
     pub release_head: Option<String>,
     #[serde(default)]
     pub tag_object: Option<String>,
@@ -101,6 +102,7 @@ pub fn begin(
     root: &Path,
     plan: ReleasePlan,
     before_head: String,
+    local_ref: String,
     upstream: Option<ReleaseUpstream>,
 ) -> Result<ReleaseTransaction, String> {
     validate_plan(root, &plan)?;
@@ -109,6 +111,7 @@ pub fn begin(
         stage: TransactionStage::Planned,
         plan,
         before_head,
+        local_ref: Some(local_ref),
         release_head: None,
         tag_object: None,
         upstream,

@@ -88,6 +88,13 @@ pub fn tag_exists(root: &Path, tag: &str) -> Result<bool, String> {
     Ok(output.stdout.lines().any(|line| line == tag))
 }
 
+pub fn head_ref(root: &Path) -> Result<String, String> {
+    Ok(git(root, &["rev-parse", "--symbolic-full-name", "HEAD"])?
+        .stdout
+        .trim()
+        .to_owned())
+}
+
 pub fn current_head(root: &Path) -> Result<String, String> {
     let output = git(root, &["rev-parse", "HEAD"])?;
     Ok(output.stdout.trim().to_string())
@@ -267,8 +274,13 @@ pub fn delete_tag_ref(root: &Path, tag: &str, expected_object: &str) -> Result<(
     Ok(())
 }
 
-pub fn compare_and_swap_head(root: &Path, revision: &str, expected: &str) -> Result<(), String> {
-    git(root, &["update-ref", "HEAD", revision, expected])?;
+pub fn compare_and_swap_ref(
+    root: &Path,
+    reference: &str,
+    revision: &str,
+    expected: &str,
+) -> Result<(), String> {
+    git(root, &["update-ref", reference, revision, expected])?;
     Ok(())
 }
 
@@ -482,7 +494,9 @@ mod tests {
         git(repo.path(), &["commit", "-am", "second"])?;
         let second = current_head(repo.path())?;
 
-        assert!(compare_and_swap_head(repo.path(), &first, &first).is_err());
+        assert!(
+            compare_and_swap_ref(repo.path(), &head_ref(repo.path())?, &first, &first).is_err()
+        );
         assert_eq!(current_head(repo.path())?, second);
         Ok(())
     }

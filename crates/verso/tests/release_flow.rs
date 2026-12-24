@@ -1241,6 +1241,48 @@ fn abort_before_commit_keeps_release_files() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
+fn recovery_requires_the_original_branch_even_at_the_same_commit(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for answers in ["y\nn\n", "y\ny\nn\n"] {
+        let repo = TempDir::new()?;
+        let root = repo.path();
+        write_release_fixture(root)?;
+        git(root, &["init", "--bare", ".git/release-test-remote.git"])?;
+        let branch = git_stdout(root, &["branch", "--show-current"])?;
+        let before = git_stdout(root, &["rev-parse", "HEAD"])?;
+        git(root, &["push", "origin", "HEAD"])?;
+        Command::cargo_bin("verso")?
+            .current_dir(root)
+            .args(["--version", "0.2.0"])
+            .write_stdin(answers)
+            .assert()
+            .failure();
+        let paused = git_stdout(root, &["rev-parse", "HEAD"])?;
+        git(root, &["switch", "-c", "other"])?;
+        for operation in ["resume", "abort"] {
+            Command::cargo_bin("verso")?
+                .current_dir(root)
+                .arg(operation)
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("branch"));
+            assert_eq!(git_stdout(root, &["rev-parse", "HEAD"])?, paused);
+            assert_eq!(git_stdout(root, &["rev-parse", branch.trim()])?, paused);
+        }
+        git(root, &["switch", branch.trim()])?;
+        Command::cargo_bin("verso")?
+            .current_dir(root)
+            .arg("abort")
+            .assert()
+            .success();
+        assert_eq!(git_stdout(root, &["rev-parse", "HEAD"])?, before);
+        assert_eq!(git_stdout(root, &["rev-parse", "other"])?, paused);
+        assert!(git_stdout(root, &["status", "--porcelain"])?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn files_applied_status_and_abort_restore_transaction() -> Result<(), Box<dyn std::error::Error>> {
     let repo = TempDir::new()?;
     write_release_fixture(repo.path())?;

@@ -61,6 +61,10 @@ verso abort [--force]
 `status` is read-only. It reports the operation, release group, stage, version pair, changed-file
 count, interrupted hook, and whether abort is still allowed.
 
+Run `resume` and `abort` on the original local branch. Switching to another branch at the same
+commit also stops recovery. If an older journal lacks the branch name, Verso requires a unique
+local branch tracking the recorded upstream for a release.
+
 `resume` first reconciles the journal with the exact file contents, `HEAD`, and tag. It skips completed
 hooks and confirmations, then continues from the recorded stage. A hook that was active when the
 process stopped has an unknown outcome: inspect its side effects, then explicitly use `--retry-hook`
