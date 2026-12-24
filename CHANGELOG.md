@@ -1,5 +1,40 @@
 # Changelog
 
+## [1.4.0](https://github.com/jikkai/verso/compare/v1.3.2...v1.4.0) (2026-12-24)
+
+### Bug Fixes
+
+* **release:** share SemVer channel selection across npm and GitHub ([07569f8](https://github.com/jikkai/verso/commit/07569f83eb55882bbecad05ceed62e40e77a3f68))
+* **doctor:** reject non-file changelog destinations during preflight ([76df0e6](https://github.com/jikkai/verso/commit/76df0e6ff9bae78cd6f524279a964c8e4b7a6197))
+* **transaction:** guard staged content before adding or restoring planned files ([32b21fc](https://github.com/jikkai/verso/commit/32b21fcbe517935e2c84f660eac6e6a9e94510e2))
+* **release:** verify nested groups against repository-relative Git paths ([f353c71](https://github.com/jikkai/verso/commit/f353c71dc6a4e13403425f99d75967e2f9054b2d))
+* **transaction:** pin the local branch for release recovery and rollback ([7eedf36](https://github.com/jikkai/verso/commit/7eedf367d7675ecda6485d05ea82492a750d64c9))
+* **manifest:** preserve YAML scalars and validate rewritten package versions before writing ([6cc5ef6](https://github.com/jikkai/verso/commit/6cc5ef6a776a80cd5e2f8db707daba71afc8ee13))
+* **workspace:** respect exclusions across overlapping search roots and limit shallow walks ([8b04f7a](https://github.com/jikkai/verso/commit/8b04f7a1ce47ef4a0604c2fd78aec26d27e9bb5e))
+* **git:** push only the planned tag even when followTags is enabled ([dc9334a](https://github.com/jikkai/verso/commit/dc9334a93aa186c7aa69ac683317de28644de782))
+
+### Performance Improvements
+
+* **release:** read platform binaries concurrently in checksum order ([a8dbb39](https://github.com/jikkai/verso/commit/a8dbb39990b8e1b41c15e035e2470d3b397c199d))
+* **docs:** resolve ESM imports for tree shaking and enforce an entry size budget ([f2b6622](https://github.com/jikkai/verso/commit/f2b662292fe6e6dece45d2ddaf0afa134338c63f))
+* **release:** verify staged and committed Git changes in batches ([635eb3a](https://github.com/jikkai/verso/commit/635eb3a7c002da3f17bdfb7fa10b21de0d5e4617))
+
+### Other Changes (chore)
+
+* **deps:** update workspace dependencies and require Rust 1.89 ([8db9aa6](https://github.com/jikkai/verso/commit/8db9aa6c59dffcf5bd331e9dad4260e60064ccdc))
+
+### Other Changes (ci)
+
+* test minimum Node and Rust versions on Linux, macOS and Windows ([390c408](https://github.com/jikkai/verso/commit/390c408bce0ef82921f15e92081087a43cd22062))
+
+### Other Changes (design)
+
+* **brand:** fold the release tag into the Verso wordmark and favicon ([30e147c](https://github.com/jikkai/verso/commit/30e147c5deb1e0105d08d5aa3b94a9643f4beb6f))
+
+### Other Changes (test)
+
+* **npm:** install packed CLI and native packages and check real command behavior ([c787351](https://github.com/jikkai/verso/commit/c78735125f16a2843a1705c1b3288a531c355e01))
+
 ## [1.3.2](https://github.com/jikkai/verso/compare/v1.3.1...v1.3.2) (2026-11-23)
 
 ### Bug Fixes
