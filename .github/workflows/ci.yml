@@ -36,3 +36,42 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - run: pnpm run check
+
+  compatibility:
+    name: Node 22.18 and Rust 1.89 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.89.0
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: rustup toolchain install 1.89.0 --profile minimal
+
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.18.0
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - if: runner.os == 'Linux'
+        run: cargo test --locked --all
+
+      - if: runner.os != 'Linux'
+        run: cargo test --locked --test release_flow recovery_
+
+      - if: runner.os != 'Linux'
+        run: cargo test --locked --test release_flow nested_release_
+
+      - run: pnpm run check:scripts
+      - run: pnpm run check:npm
