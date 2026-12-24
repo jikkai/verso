@@ -2043,6 +2043,9 @@ fn resume_does_not_update_tracking_for_a_reconfigured_remote(
         .assert()
         .failure();
     git(root, &["remote", "set-url", "origin", "elsewhere.git"])?;
+    // A different remote now matches the pinned URL and must keep its own tracking state.
+    git(root, &["remote", "add", "verso/push", original.trim()])?;
+    let remotes = git_stdout(root, &["remote", "-v"])?;
     Command::cargo_bin("verso")?
         .current_dir(root)
         .arg("resume")
@@ -2052,6 +2055,8 @@ fn resume_does_not_update_tracking_for_a_reconfigured_remote(
             "remote-tracking ref was not updated",
         ));
     assert_eq!(git_stdout(root, &["rev-parse", "@{upstream}"])?, before);
+    assert!(git_stdout(root, &["for-each-ref", "refs/remotes/verso/push/"])?.is_empty());
+    assert_eq!(git_stdout(root, &["remote", "-v"])?, remotes);
     assert_eq!(
         git_stdout(
             root,

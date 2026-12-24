@@ -26,6 +26,10 @@ pub fn git(root: &Path, args: &[&str]) -> Result<GitOutput, String> {
     if matches!(args.first(), Some(&"add" | &"status")) {
         command.env("GIT_LITERAL_PATHSPECS", "1");
     }
+    run_git(root, command, args)
+}
+
+fn run_git(root: &Path, mut command: Command, args: &[&str]) -> Result<GitOutput, String> {
     let output = command
         .args(args)
         .current_dir(root)
@@ -209,14 +213,31 @@ pub fn push_release(
 ) -> Result<(), String> {
     let branch_ref = format!("{revision}:refs/heads/{}", upstream.branch);
     let tag_ref = format!("{tag_revision}:refs/tags/{tag}");
-    git(
+    // Git 2.56+ can update a matching remote's tracking refs even for a URL push.
+    // Give this push its own remote without a fetch refspec so only sync_tracking_ref
+    // can update them. The slash keeps the name distinct from Git remote groups.
+    let remotes = git(root, &["remote"])?;
+    let mut remote = "verso/push".to_owned();
+    while remotes.stdout.lines().any(|name| name == remote) {
+        remote.push('-');
+    }
+    // The transaction already resolved the push URL. Don't apply pushInsteadOf again.
+    let mut command = Command::new("git");
+    command
+        .env("VERSO_PUSH_URL", &upstream.push_url)
+        .arg(format!("--config-env=remote.{remote}.url=VERSO_PUSH_URL"))
+        .arg(format!(
+            "--config-env=remote.{remote}.pushurl=VERSO_PUSH_URL"
+        ));
+    run_git(
         root,
+        command,
         &[
             "push",
             "--atomic",
             "--no-follow-tags",
             "--",
-            &upstream.push_url,
+            &remote,
             &branch_ref,
             &tag_ref,
         ],
@@ -224,8 +245,7 @@ pub fn push_release(
     Ok(())
 }
 
-// Pushing to the pinned URL bypasses Git's usual update of the named remote's
-// tracking ref. Only advance the original mapping, without touching local branches.
+// Only advance the original mapping, without touching local branches.
 pub(crate) fn sync_tracking_ref(
     root: &Path,
     local_ref: &str,
@@ -632,6 +652,14 @@ mod tests {
         git(
             repo.path(),
             &["remote", "set-url", "origin", &other_remote_path],
+        )?;
+        git(
+            repo.path(),
+            &[
+                "config",
+                "url.elsewhere.git.pushInsteadOf",
+                &upstream.push_url,
+            ],
         )?;
         push_release(repo.path(), &upstream, "HEAD", &tag_object, "v1.0.0")?;
 

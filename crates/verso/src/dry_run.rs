@@ -58,7 +58,7 @@ pub fn render_dry_run_json(root: &Path, plan: &ReleasePlan) -> String {
                 "--atomic".to_owned(),
                 "--no-follow-tags".to_owned(),
                 "--".to_owned(),
-                "<upstream-push-url>".to_owned(),
+                "<temporary-remote>".to_owned(),
                 "<release-commit-oid>:refs/heads/<upstream-branch>".to_owned(),
                 format!("<tag-object-oid>:refs/tags/{tag}"),
             ],
@@ -187,7 +187,7 @@ pub fn render_dry_run(root: &Path, plan: &ReleasePlan) -> String {
             shell_quote(&format!("refs/tags/{tag}"))
         ));
         output.push_str(&format!(
-            "git push --atomic --no-follow-tags -- <upstream-push-url> <release-commit-oid>:refs/heads/<upstream-branch> {}\n",
+            "git push --atomic --no-follow-tags -- <temporary-remote> <release-commit-oid>:refs/heads/<upstream-branch> {}\n",
             shell_quote(&format!("<tag-object-oid>:refs/tags/{tag}"))
         ));
     }
@@ -292,7 +292,7 @@ pub fn render_dry_run_styled(root: &Path, plan: &ReleasePlan) -> String {
             shell_quote(&format!("refs/tags/{tag}"))
         )));
         output.push_str(&command_line(&format!(
-            "git push --atomic --no-follow-tags -- <upstream-push-url> <release-commit-oid>:refs/heads/<upstream-branch> {}",
+            "git push --atomic --no-follow-tags -- <temporary-remote> <release-commit-oid>:refs/heads/<upstream-branch> {}",
             shell_quote(&format!("<tag-object-oid>:refs/tags/{tag}"))
         )));
     }

@@ -141,6 +141,10 @@ Verso 会解析当前分支配置的 remote 和 merge ref，只推送下面两�
 命令使用 `git push --atomic`，不会包含其他本地 tag。远端必须支持原子推送，因此会同时接受两个 ref 或
 全部拒绝。
 
+Dry-run 中的 `<temporary-remote>` 使用事务保存的推送 URL。这个临时远端仅对本次命令生效，
+没有配置 fetch refspec，因此 Git 不会自动更新本地跟踪引用。Git 原生 `pre-push` hook
+收到的 `$1` 是临时远端名称，`$2` 是目标 URL。
+
 推送成功后，Verso 会在执行 `after_push` 前更新本地的远端跟踪分支（例如 `origin/main`）。
 如果发布期间远端配置或跟踪引用发生变化，Verso 会保留现有引用并提示你。此时发布已成功，
 核对远端后执行 `git fetch` 即可刷新状态。

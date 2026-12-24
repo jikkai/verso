@@ -159,8 +159,12 @@ Verso resolves the current branch's configured remote and merge ref, then pushes
 <tag-object-oid>:refs/tags/<release-tag>
 ```
 
-The command uses `git push --atomic`; unrelated local tags are not included. The remote must support
-atomic pushes, so it accepts both refs or neither.
+Verso uses `git push --atomic` to push both refs together and excludes unrelated local tags.
+The remote must support atomic pushes, so it accepts both refs or neither.
+
+The `<temporary-remote>` in the dry run uses the push URL saved in the transaction. It exists only
+for this command and has no fetch refspec, so Git leaves local tracking refs alone. A native Git
+`pre-push` hook receives the temporary name in `$1` and the destination URL in `$2`.
 
 After a successful push, Verso updates the local remote-tracking branch (for example,
 `origin/main`) before running `after_push`. If the remote configuration or tracking ref changed
