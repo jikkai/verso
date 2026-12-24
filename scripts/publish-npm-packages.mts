@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { releaseChannel } from "./release-channel.mts";
 
 type PackageManifest = {
   name?: unknown;
@@ -104,21 +105,7 @@ function isPublished(pkg: PackageToPublish): boolean {
   );
 }
 
-function distTagForVersion(version: string): string {
-  const prerelease = /^[0-9]+\.[0-9]+\.[0-9]+-([0-9A-Za-z-]+)(?:\.|$)/.exec(version)?.[1];
-  if (prerelease === undefined) {
-    return "latest";
-  }
-
-  if (["alpha", "beta", "rc"].includes(prerelease)) {
-    return prerelease;
-  }
-
-  return "next";
-}
-
-function publishPackage(pkg: PackageToPublish): void {
-  const distTag = distTagForVersion(pkg.version);
+function publishPackage(pkg: PackageToPublish, distTag: string): void {
   const result = run(
     "pnpm",
     [
@@ -149,7 +136,7 @@ if (packageDirs.length === 0) {
 }
 
 for (const pkg of packageDirs.map(readPackage)) {
-  const distTag = distTagForVersion(pkg.version);
+  const distTag = releaseChannel(pkg.version);
   if (dryRun) {
     console.log(
       `[dry-run] would publish ${pkg.name}@${pkg.version} from ${pkg.dir} with dist-tag ${distTag}`,
@@ -163,5 +150,5 @@ for (const pkg of packageDirs.map(readPackage)) {
   }
 
   console.log(`Publishing ${pkg.name}@${pkg.version} from ${pkg.dir} with dist-tag ${distTag}...`);
-  publishPackage(pkg);
+  publishPackage(pkg, distTag);
 }

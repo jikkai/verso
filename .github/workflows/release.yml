@@ -203,14 +203,13 @@ jobs:
           release_edit_flags=(--latest)
           release_prerelease=false
           release_make_latest=true
-          case "$RELEASE_TAG" in
-            *-alpha.*|*-beta.*|*-rc.*)
-              release_create_flags=(--prerelease --latest=false)
-              release_edit_flags=(--prerelease)
-              release_prerelease=true
-              release_make_latest=false
-              ;;
-          esac
+          channel="$(node scripts/release-channel.mts "$RELEASE_TAG")"
+          if [ "$channel" != latest ]; then
+            release_create_flags=(--prerelease --latest=false)
+            release_edit_flags=(--prerelease)
+            release_prerelease=true
+            release_make_latest=false
+          fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes-file release-assets/RELEASE_NOTES.md "${release_edit_flags[@]}"
             release_id="$(gh api "repos/{owner}/{repo}/releases/tags/$RELEASE_TAG" --jq '.id')"
