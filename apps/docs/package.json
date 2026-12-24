@@ -5,7 +5,8 @@
   "sideEffects": false,
   "scripts": {
     "dev": "doctrine dev docs",
-    "build": "doctrine build docs",
+    "build": "node --conditions=import node_modules/@amamo/doctrine/dist/cli.js build docs",
+    "check:size": "node scripts/check-entry-size.mts",
     "types:check": "tsc --noEmit"
   },
   "dependencies": {

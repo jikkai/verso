@@ -17,7 +17,7 @@
     "precommit": "pnpm run format:check && pnpm run lint",
     "build": "pnpm --filter @amamo/verso build",
     "check": "pnpm run format:check && pnpm run lint && pnpm run check:scripts && pnpm run check:docs && pnpm run check:rust && pnpm run check:npm",
-    "check:docs": "pnpm --filter @amamo/verso-docs types:check && pnpm --filter @amamo/verso-docs build",
+    "check:docs": "pnpm --filter @amamo/verso-docs types:check && pnpm --filter @amamo/verso-docs build && pnpm --filter @amamo/verso-docs check:size",
     "check:npm": "pnpm --filter @amamo/verso typecheck && pnpm --filter @amamo/verso test",
     "check:rust": "cargo fmt --check && cargo clippy --locked --all-targets --all-features -- -D warnings && cargo test --locked --all",
     "check:scripts": "tsc -p tsconfig.json --noEmit",
