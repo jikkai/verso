@@ -214,6 +214,13 @@ fn plan_version_files(
             &before,
             target_version,
         )?;
+        let updated = package_json::read_package_from_str(&package.package_json, &after)?;
+        if updated.version != *target_version {
+            return Err(format!(
+                "{} did not update to {target_version}",
+                package.package_json.display()
+            ));
+        }
         push_change(
             &mut changes,
             package.package_json.clone(),

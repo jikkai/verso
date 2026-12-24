@@ -85,14 +85,16 @@ pub fn replace_manifest_version_preserving_style(
     contents: &str,
     next: &Version,
 ) -> Result<String, String> {
-    read_package_manifest_from_str(path, contents)?;
+    let original = read_package_manifest_from_str(path, contents)?;
 
     let range = match manifest_format(path) {
         ManifestFormat::Json | ManifestFormat::Json5 => {
             find_json_value_range(contents, "version")?.map(|range| range.start + 1..range.end - 1)
         }
         ManifestFormat::HarmonyApp => return replace_harmony_app_version(contents, next),
-        ManifestFormat::Yaml => find_top_level_yaml_version_value_range(contents)?,
+        ManifestFormat::Yaml => {
+            find_top_level_yaml_version_value_range(contents, &original.info.version)?
+        }
     }
     .ok_or_else(|| "failed to locate top-level package version string".to_owned())?;
 
@@ -471,49 +473,54 @@ fn skip_json_scalar(bytes: &[u8], start: usize) -> Option<usize> {
     (cursor > start).then_some(cursor)
 }
 
-fn find_top_level_yaml_version_value_range(contents: &str) -> Result<Option<Range<usize>>, String> {
+fn find_top_level_yaml_version_value_range(
+    contents: &str,
+    current: &Version,
+) -> Result<Option<Range<usize>>, String> {
     let mut offset = 0;
     let mut version_range = None;
-
     for line in contents.split_inclusive('\n') {
-        let line_without_newline = line.trim_end_matches(['\r', '\n']);
-        if let Some(range) = yaml_version_value_range_in_line(line_without_newline, offset) {
-            if version_range.is_some() {
-                return Err("duplicate top-level version keys are not supported".to_owned());
-            }
-            version_range = Some(range);
-        }
+        let start = offset;
         offset += line.len();
-    }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !matches!(key.trim_end(), "version" | "\"version\"" | "'version'") {
+            continue;
+        }
+        if version_range.is_some() {
+            return Err("duplicate top-level version keys are not supported".to_owned());
+        }
 
+        // Leave anchors, tags and block headers attached to the scalar.
+        let mut scalar = value.trim_start();
+        while scalar.starts_with(['&', '!']) {
+            scalar = scalar
+                .trim_start_matches(|c: char| !c.is_whitespace())
+                .trim_start();
+        }
+        let mut position = start + line.len() - scalar.len();
+        if scalar.starts_with(['|', '>']) {
+            let body = contents[offset..].trim_start_matches(' ');
+            position = contents.len() - body.len();
+            scalar = body.lines().next().unwrap_or_default();
+        }
+        let range = if scalar.starts_with(['\'', '"']) {
+            let end = find_yaml_quoted_scalar_end(scalar, scalar.as_bytes()[0] as char)
+                .ok_or_else(|| "unsupported multiline quoted YAML version".to_string())?;
+            position + 1..position + end
+        } else {
+            let token = scalar.split_whitespace().next().unwrap_or_default();
+            if token != current.to_string() {
+                return Err(
+                    "cannot safely replace YAML version; use a literal SemVer value".to_string(),
+                );
+            }
+            position..position + token.len()
+        };
+        version_range = Some(range);
+    }
     Ok(version_range)
-}
-
-fn yaml_version_value_range_in_line(line: &str, line_offset: usize) -> Option<Range<usize>> {
-    if line.chars().next().is_some_and(char::is_whitespace) || line.trim_start().starts_with('#') {
-        return None;
-    }
-    let colon = line.find(':')?;
-    let key = line[..colon].trim();
-    if !matches!(key, "version" | "\"version\"" | "'version'") {
-        return None;
-    }
-    let value_start =
-        colon + 1 + line[colon + 1..].find(|character: char| !character.is_whitespace())?;
-    let value = &line[value_start..];
-    if value.is_empty() || value.starts_with('#') {
-        return None;
-    }
-    let (start_delta, end_delta) = if value.starts_with('"') || value.starts_with('\'') {
-        let quote = value.as_bytes()[0] as char;
-        let end = find_yaml_quoted_scalar_end(value, quote)?;
-        (1, end)
-    } else {
-        let end = value.find(" #").unwrap_or(value.len());
-        (0, value[..end].trim_end().len())
-    };
-
-    Some((line_offset + value_start + start_delta)..(line_offset + value_start + end_delta))
 }
 
 fn find_yaml_quoted_scalar_end(value: &str, quote: char) -> Option<usize> {
@@ -782,6 +789,33 @@ mod tests {
             .expect_err("ambiguous version fields must fail")
             .contains("duplicate"));
         }
+    }
+
+    #[test]
+    fn yaml_rewrites_preserve_scalar_style_anchors_and_comments() -> Result<(), String> {
+        let path = Path::new("package.yaml");
+        for value in ["&v 1.0.0\t# stable", "&v '1.0.0'", "&v |-\n  1.0.0"] {
+            let original = format!("version: {value}\ntoolVersion: *v\n");
+            let updated =
+                replace_manifest_version_preserving_style(path, &original, &Version::new(1, 1, 0))?;
+            assert_eq!(updated, original.replace("1.0.0", "1.1.0"));
+            assert_eq!(
+                read_package_from_str(path, &updated)?.version,
+                Version::new(1, 1, 0)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn yaml_alias_as_version_is_not_silently_detached() {
+        let original = "shared: &v 1.0.0\nversion: *v\n";
+        assert!(replace_manifest_version_preserving_style(
+            Path::new("package.yml"),
+            original,
+            &Version::new(1, 1, 0)
+        )
+        .is_err());
     }
 
     #[test]
