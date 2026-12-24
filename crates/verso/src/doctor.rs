@@ -162,6 +162,10 @@ pub fn check(config_path: &Path, allow_missing_default_config: bool) -> DoctorRe
     if config.changelog.enabled {
         let changelog = root.join(&config.changelog.infile);
         match validate_release_path(&root, &changelog) {
+            Ok(()) if changelog.exists() && !changelog.is_file() => checks.push(fail(
+                "changelog",
+                format!("{} must be a regular file", changelog.display()),
+            )),
             Ok(())
                 if changelog
                     .parent()
@@ -322,6 +326,26 @@ mod tests {
         assert!(report.ok);
         assert_eq!(report.package_count, 1);
         assert_eq!(report.current_version.as_deref(), Some("1.2.3"));
+        Ok(())
+    }
+
+    #[test]
+    fn doctor_rejects_a_directory_as_changelog_output() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = TempDir::new()?;
+        let root = temp.path();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"name":"root","version":"1.2.3"}"#,
+        )?;
+        std::fs::create_dir(root.join("notes"))?;
+        let path = root.join("verso.toml");
+        std::fs::write(&path, "[changelog]\nenabled = true\ninfile = 'notes'\n")?;
+        make_git_ready(root)?;
+        let report = check(&path, false);
+        assert!(report
+            .checks
+            .iter()
+            .any(|item| item.name == "changelog" && item.status == DoctorStatus::Fail));
         Ok(())
     }
 
