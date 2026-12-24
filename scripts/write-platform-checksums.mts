@@ -31,13 +31,13 @@ const platformBinaries: PlatformBinary[] = [
 ];
 
 const outputPath = process.argv[2] ?? "artifacts/SHA256SUMS.txt";
-const lines: string[] = [];
-
-for (const platformBinary of platformBinaries) {
-  const bytes = await readFile(platformBinary.sourcePath);
-  const hash = createHash("sha256").update(bytes).digest("hex");
-  lines.push(`${hash}  ${platformBinary.checksumPath}`);
-}
+const lines = await Promise.all(
+  platformBinaries.map(async ({ sourcePath, checksumPath }) => {
+    const bytes = await readFile(sourcePath);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    return `${hash}  ${checksumPath}`;
+  }),
+);
 
 await mkdir(dirname(resolve(outputPath)), { recursive: true });
 await writeFile(outputPath, `${lines.join("\n")}\n`);
