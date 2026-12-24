@@ -36,11 +36,11 @@
     "provenance": true
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/rewrite-dist-imports.mts && node scripts/build-bin.mts",
+    "build": "tsc -p tsconfig.json && node scripts/build-bin.mts",
     "prepack": "pnpm run build",
     "prepublishOnly": "pnpm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.scripts.json --noEmit",
-    "test": "pnpm run build"
+    "test": "node --test src/__tests__/bin.spec.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

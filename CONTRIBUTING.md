@@ -19,9 +19,9 @@ pnpm run check
 - `cargo fmt --check`
 - `cargo clippy --locked --all-targets --all-features -- -D warnings`
 - `cargo test --locked --all`
-- TypeScript checks for release helper scripts
-- Type-checking and a build smoke test for the npm package
-- Doctrine docs type-checking and production build
+- TypeScript checks and release channel tests for npm and GitHub
+- Type-checking, packing and an offline install test of the npm CLI with a native binary
+- Doctrine docs type-checking, production build and a 300 kB gzip entry script budget
 
 ## Code Standards
 
@@ -90,10 +90,10 @@ The repository needs `GH_TOKEN` (repo contents read/write) and `NPM_TOKEN`
 (publish access for the `@amamo` scope). Trusted publishing is a planned
 migration; keep `NPM_TOKEN` configured until that path is verified.
 
-Stable versions publish with the `latest` dist-tag; `alpha`/`beta`/`rc`
-publish with their matching tags so prereleases don't replace stable. The
-same flagging is applied to GitHub Releases, and rerunning the workflow
-reapplies the flags before replacing assets.
+Stable versions publish with the `latest` dist-tag. Prereleases use their
+matching `alpha`, `beta` or `rc` tag, or `next` for any other channel. GitHub
+marks all prereleases as such, even without a numeric suffix. Build metadata
+does not affect either choice.
 
 ## Release Troubleshooting
 
@@ -105,7 +105,7 @@ If it creates the commit and tag but can't push, inspect the action logs,
 confirm the commit/tag match what you want, then push them together:
 
 ```sh
-git push --atomic <remote> HEAD:<upstream-branch> \
+git push --atomic --no-follow-tags <remote> HEAD:<upstream-branch> \
   refs/tags/<release-tag>:refs/tags/<release-tag>
 ```
 

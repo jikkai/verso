@@ -1,14 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-
-import type { IPlatformBinary } from "./resolve";
+import type { IPlatformBinary } from "./resolve.js";
 import {
   ensureExecutable,
   formatLaunchError,
   isToolVersionRequest,
   normalizeCliArgs,
-} from "./launcher";
-import { resolvePlatformBinary } from "./resolve";
+} from "./launcher.js";
+import { resolvePlatformBinary } from "./resolve.js";
 
 const require = createRequire(import.meta.url);
 
