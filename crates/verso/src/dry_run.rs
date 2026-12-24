@@ -55,6 +55,7 @@ pub fn render_dry_run_json(root: &Path, plan: &ReleasePlan) -> String {
                 "git".to_owned(),
                 "push".to_owned(),
                 "--atomic".to_owned(),
+                "--no-follow-tags".to_owned(),
                 "--".to_owned(),
                 "<upstream-push-url>".to_owned(),
                 "<release-commit-oid>:refs/heads/<upstream-branch>".to_owned(),
@@ -185,7 +186,7 @@ pub fn render_dry_run(root: &Path, plan: &ReleasePlan) -> String {
             shell_quote(&format!("refs/tags/{tag}"))
         ));
         output.push_str(&format!(
-            "git push --atomic -- <upstream-push-url> <release-commit-oid>:refs/heads/<upstream-branch> {}\n",
+            "git push --atomic --no-follow-tags -- <upstream-push-url> <release-commit-oid>:refs/heads/<upstream-branch> {}\n",
             shell_quote(&format!("<tag-object-oid>:refs/tags/{tag}"))
         ));
     }
@@ -290,7 +291,7 @@ pub fn render_dry_run_styled(root: &Path, plan: &ReleasePlan) -> String {
             shell_quote(&format!("refs/tags/{tag}"))
         )));
         output.push_str(&command_line(&format!(
-            "git push --atomic -- <upstream-push-url> <release-commit-oid>:refs/heads/<upstream-branch> {}",
+            "git push --atomic --no-follow-tags -- <upstream-push-url> <release-commit-oid>:refs/heads/<upstream-branch> {}",
             shell_quote(&format!("<tag-object-oid>:refs/tags/{tag}"))
         )));
     }
@@ -706,7 +707,8 @@ mod tests {
         assert_eq!(json["gitCommands"][1][2], "--cleanup=verbatim");
         assert_eq!(json["gitCommands"][2][1], "mktag");
         assert_eq!(json["gitCommands"][3][1], "update-ref");
-        assert_eq!(json["gitCommands"][4][3], "--");
+        assert_eq!(json["gitCommands"][4][3], "--no-follow-tags");
+        assert_eq!(json["gitCommands"][4][4], "--");
         assert_eq!(json["warnings"][0], "working tree is dirty");
         Ok(())
     }

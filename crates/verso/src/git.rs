@@ -179,6 +179,7 @@ pub fn push_release(
         &[
             "push",
             "--atomic",
+            "--no-follow-tags",
             "--",
             &upstream.push_url,
             &branch_ref,
@@ -505,6 +506,7 @@ mod tests {
         git(repo.path(), &["tag", "-a", "v1.0.0", "-m", "v1.0.0"])?;
         git(repo.path(), &["tag", "-a", "unrelated", "-m", "unrelated"])?;
 
+        git(repo.path(), &["config", "push.followTags", "true"])?;
         let upstream = release_upstream(repo.path())?;
         let tag_object = git(repo.path(), &["rev-parse", "refs/tags/v1.0.0"])?
             .stdout
