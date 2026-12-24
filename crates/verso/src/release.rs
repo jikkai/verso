@@ -405,6 +405,8 @@ fn execute_transaction(
             .iter()
             .map(|change| change.path.clone())
             .collect::<Vec<_>>();
+        verify_recoverable_index(active, &relative_path_strings(&root, &paths))
+            .map_err(ExecutionFailure::preserve)?;
         git_add_release_files(&root, &paths).map_err(ExecutionFailure::rollback)?;
         verify_staged_plan(active).map_err(ExecutionFailure::rollback)?;
         transaction::start_commit(active).map_err(ExecutionFailure::preserve)?;
@@ -816,7 +818,10 @@ fn expected_plan_entry(
 }
 
 fn index_entry(root: &Path, relative: &str) -> Result<Option<(String, String)>, String> {
-    let output = git::git(root, &["ls-files", "--stage", "--", relative])?;
+    let output = git::git(
+        root,
+        &["--literal-pathspecs", "ls-files", "--stage", "--", relative],
+    )?;
     parse_git_entry(&output.stdout, false)
 }
 
@@ -825,11 +830,17 @@ fn tree_entry(
     revision: &str,
     relative: &str,
 ) -> Result<Option<(String, String)>, String> {
-    let output = git::git(root, &["ls-tree", revision, "--", relative])?;
+    let output = git::git(
+        root,
+        &["--literal-pathspecs", "ls-tree", revision, "--", relative],
+    )?;
     parse_git_entry(&output.stdout, true)
 }
 
 fn parse_git_entry(output: &str, has_type: bool) -> Result<Option<(String, String)>, String> {
+    if output.lines().count() > 1 {
+        return Err("refusing to overwrite an unmerged Git path".to_owned());
+    }
     let Some(metadata) = output.split_once('\t').map(|(metadata, _)| metadata) else {
         return Ok(None);
     };
@@ -987,9 +998,7 @@ fn abort_transaction(active: &mut ReleaseTransaction) -> Result<(), String> {
             .map(|change| change.path.clone())
             .collect::<Vec<_>>(),
     );
-    if active.push_started {
-        verify_abort_index(active, &required_release_head(active)?, &paths)?;
-    }
+    verify_recoverable_index(active, &paths)?;
 
     verify_branch(active)?;
     transaction::start_abort(active)?;
@@ -1004,43 +1013,43 @@ fn abort_transaction(active: &mut ReleaseTransaction) -> Result<(), String> {
     transaction::clear(&root)
 }
 
-fn verify_abort_index(
-    active: &ReleaseTransaction,
-    release_head: &str,
-    paths: &[String],
-) -> Result<(), String> {
+fn verify_recoverable_index(active: &ReleaseTransaction, paths: &[String]) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
-    let staged_changes = |head| {
-        let mut args = vec![
-            "--literal-pathspecs",
-            "diff",
-            "--cached",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            head,
-            "--",
-        ];
-        args.extend(paths.iter().map(String::as_str));
-        git::git(&active.plan.root, &args)
-    };
-    // An interrupted rollback can leave either snapshot staged.
-    let original = staged_changes(&active.before_head)?;
-    let applied = staged_changes(release_head)?;
-    let original_changes = original
-        .stdout
-        .split_terminator('\0')
-        .collect::<HashSet<_>>();
-    if let Some(path) = applied
-        .stdout
-        .split_terminator('\0')
-        .find(|path| original_changes.contains(path))
-    {
-        return Err(format!(
-            "refusing to overwrite later staged changes in {path}"
-        ));
+    let root = &active.plan.root;
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--cached",
+        "--relative",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        &active.before_head,
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    let diff = git::git(root, &args)?;
+    if diff.stdout.is_empty() {
+        return Ok(());
+    }
+
+    // A partially completed add or reset can leave either snapshot staged per path.
+    let changed = diff.stdout.split_terminator('\0').collect::<HashSet<_>>();
+    for (path, change) in paths.iter().zip(&active.plan.file_changes) {
+        if !changed.contains(path.as_str()) {
+            continue;
+        }
+        let expected = match &active.release_head {
+            Some(head) => tree_entry(root, head, path)?,
+            None => Some(expected_plan_entry(active, change)?),
+        };
+        if expected.is_none() || index_entry(root, path)? != expected {
+            return Err(format!(
+                "refusing to overwrite later staged changes in {path}"
+            ));
+        }
     }
     Ok(())
 }

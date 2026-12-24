@@ -1320,6 +1320,51 @@ fn nested_release_uses_repo_relative_git_paths_and_honors_attributes(
 }
 
 #[test]
+fn recovery_preserves_index_only_edits_before_commit() -> Result<(), Box<dyn std::error::Error>> {
+    let repo = TempDir::new()?;
+    let root = repo.path();
+    write_release_fixture(root)?;
+    let before = git_stdout(root, &["rev-parse", "HEAD"])?;
+    Command::cargo_bin("verso")?
+        .current_dir(root)
+        .args(["--version", "0.2.0"])
+        .write_stdin("y\nn\n")
+        .assert()
+        .failure();
+    let path = root.join("package.json");
+    let release = fs::read_to_string(&path)?;
+    let edit = release.replace("root", "local-edit");
+    write_file(&path, &edit)?;
+    git(root, &["add", "package.json"])?;
+    write_file(&path, &release)?;
+    for operation in ["resume", "abort"] {
+        Command::cargo_bin("verso")?
+            .current_dir(root)
+            .arg(operation)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "later staged changes in package.json",
+            ));
+        assert_eq!(
+            git_stdout(root, &["show", ":package.json"])?.trim_end(),
+            edit.trim_end()
+        );
+        assert_eq!(fs::read_to_string(&path)?, release);
+        assert_eq!(git_stdout(root, &["rev-parse", "HEAD"])?, before);
+    }
+    // Recovery still works if a previous Git add staged only part of the plan.
+    git(root, &["add", "package.json"])?;
+    Command::cargo_bin("verso")?
+        .current_dir(root)
+        .arg("abort")
+        .assert()
+        .success();
+    assert!(git_stdout(root, &["status", "--porcelain"])?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn files_applied_status_and_abort_restore_transaction() -> Result<(), Box<dyn std::error::Error>> {
     let repo = TempDir::new()?;
     write_release_fixture(repo.path())?;

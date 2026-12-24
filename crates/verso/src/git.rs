@@ -21,7 +21,11 @@ pub struct ReleaseUpstream {
 }
 
 pub fn git(root: &Path, args: &[&str]) -> Result<GitOutput, String> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    if matches!(args.first(), Some(&"add" | &"status")) {
+        command.env("GIT_LITERAL_PATHSPECS", "1");
+    }
+    let output = command
         .args(args)
         .current_dir(root)
         .output()

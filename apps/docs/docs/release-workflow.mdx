@@ -65,6 +65,10 @@ Run `resume` and `abort` on the original local branch. Switching to another bran
 commit also stops recovery. If an older journal lacks the branch name, Verso requires a unique
 local branch tracking the recorded upstream for a release.
 
+If you stage a separate edit to a planned file, both `resume` and `abort` stop before replacing
+that index entry. Save the staged edit separately and restore the planned or original index entry
+before continuing.
+
 `resume` first reconciles the journal with the exact file contents, `HEAD`, and tag. It skips completed
 hooks and confirmations, then continues from the recorded stage. A hook that was active when the
 process stopped has an unknown outcome: inspect its side effects, then explicitly use `--retry-hook`
